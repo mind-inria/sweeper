@@ -1,0 +1,145 @@
+"""Execution backends: local subprocesses or a SLURM job array via submitit."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import time
+from collections import deque
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from sweeper.spec import Run
+
+
+def _execute(run: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -> int:
+    """Run one serialised :class:`Run`, writing its output to its log file."""
+    Path(run["log"]).parent.mkdir(parents=True, exist_ok=True)
+    with open(run["log"], "w") as log:
+        log.write(f"$ {shlex.join(run['cmd'])}\n")
+        log.flush()
+        proc = subprocess.run(
+            run["cmd"],
+            cwd=cwd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            check=False,
+        )
+    return proc.returncode
+
+
+def run_chunk(chunk: list[dict[str, Any]], cwd: str) -> str:
+    """SLURM task entry point: task ``i`` of the job runs ``chunk[i]``."""
+    import submitit
+
+    rank = submitit.JobEnvironment().global_rank
+    if rank >= len(chunk):
+        return "idle"
+    run = chunk[rank]
+    code = _execute(run, cwd)
+    if code != 0:
+        raise RuntimeError(
+            f"{run['name']} failed with exit code {code}, see {run['log']}"
+        )
+    return run["output"]
+
+
+def gpu_ids(gpus: str | None) -> list[str]:
+    """GPU ids to use locally: the given list, the visible ones, or all of them."""
+    if gpus:
+        return [gpu.strip() for gpu in gpus.split(",") if gpu.strip()]
+    if os.environ.get("CUDA_VISIBLE_DEVICES"):
+        return [gpu for gpu in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if gpu]
+    if shutil.which("nvidia-smi"):
+        listing = subprocess.run(
+            ["nvidia-smi", "-L"], capture_output=True, text=True, check=False
+        )
+        count = sum(line.startswith("GPU ") for line in listing.stdout.splitlines())
+        if count:
+            return [str(index) for index in range(count)]
+    return ["0"]
+
+
+def run_local(runs: list[Run], cwd: Path, gpus: list[str], pack: int) -> int:
+    """Run on this machine, ``pack`` runs at a time on each GPU. Returns #failures."""
+    free = [gpu for gpu in gpus for _ in range(pack)]
+    queue, active, failures, done = deque(runs), {}, 0, 0
+    while queue or active:
+        while queue and free:
+            run, gpu = queue.popleft(), free.pop(0)
+            Path(run.log).parent.mkdir(parents=True, exist_ok=True)
+            log = open(run.log, "w")  # noqa: SIM115 -- closed when the run ends
+            log.write(f"$ CUDA_VISIBLE_DEVICES={gpu} {shlex.join(run.cmd)}\n")
+            log.flush()
+            env = os.environ | {"CUDA_VISIBLE_DEVICES": gpu}
+            proc = subprocess.Popen(
+                run.cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=env
+            )
+            active[proc] = (run, gpu, log, time.time())
+            print(f"[start] {run.name} on GPU {gpu}", flush=True)
+        time.sleep(1)
+        for proc in [proc for proc in active if proc.poll() is not None]:
+            run, gpu, log, start = active.pop(proc)
+            log.close()
+            free.append(gpu)
+            done += 1
+            failures += proc.returncode != 0
+            status = "ok" if proc.returncode == 0 else f"FAILED ({proc.returncode})"
+            print(
+                f"[{done}/{len(runs)}] {status} {run.name} "
+                f"({(time.time() - start) / 60:.1f} min) log: {run.log}",
+                flush=True,
+            )
+    return failures
+
+
+def submit_slurm(
+    runs: list[Run],
+    cwd: Path,
+    out: Path,
+    pack: int,
+    resources: dict[str, Any],
+    cluster: str | None = None,
+    job_name: str = "sweep",
+) -> list[Any]:
+    """Submit one SLURM job array, ``pack`` runs per job sharing one GPU."""
+    try:
+        import submitit
+    except ImportError as err:
+        raise ImportError(
+            "SLURM sweeps need submitit: pip install 'sweeper[slurm]'."
+        ) from err
+
+    if cluster is None and shutil.which("sbatch") is None:
+        raise RuntimeError(
+            "sbatch not found: run on a SLURM login node, or use --local."
+        )
+    params = dict(resources)
+    executor = submitit.AutoExecutor(
+        folder=out / "slurm" / "%j", cluster=cluster or "slurm"
+    )
+    executor.update_parameters(
+        name=params.pop("job_name", job_name),
+        nodes=1,
+        tasks_per_node=pack,
+        gpus_per_node=params.pop("gpus", 1),
+        cpus_per_task=params.pop("cpus", 8),
+        mem_gb=params.pop("mem_gb", 64),
+        timeout_min=params.pop("time_min", 120),
+    )
+    if executor.cluster == "slurm":
+        slurm = {
+            f"slurm_{key}": value
+            for key, value in params.items()
+            if value not in (None, "", [])
+        }
+        executor.update_parameters(**slurm)
+    chunks = [
+        [asdict(run) for run in runs[index : index + pack]]
+        for index in range(0, len(runs), pack)
+    ]
+    return executor.map_array(run_chunk, chunks, [str(cwd)] * len(chunks))

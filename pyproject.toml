@@ -1,0 +1,57 @@
+[project]
+name = "sweeper"
+version = "0.1.0"
+description = "Reproducible parameter sweeps for any command-line program, locally or on SLURM"
+readme = "README.md"
+authors = [
+    { name = "Chaithya G R", email = "chaithyagr@gitlab.com" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "cyclopts>=4.19.0",
+]
+
+[project.optional-dependencies]
+slurm = [
+    "submitit>=1.5",
+]
+yaml = [
+    "pyyaml>=6.0",
+]
+all = [
+    "submitit>=1.5",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+sweeper = "sweeper.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sweeper"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.15.17",
+    "submitit>=1.5",
+    "pyyaml>=6.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.format]
+docstring-code-format = true
