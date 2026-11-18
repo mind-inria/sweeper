@@ -1,21 +1,22 @@
-# sweeper
+# sweep
 
 Run **any** command-line program once for every combination of values — locally or
 as a SLURM job array — with a reproducible record of what ran.
 
-`sweeper` was extracted from `nsrec sweep` so that other packages can reuse the
-same, versioned sweep machinery instead of copying it. Each run is a plain
-subprocess with its own log, output and row in a manifest, so a sweep behaves
-exactly like the commands typed by hand.
+`sweep` was extracted from `nsrec sweep` so that the same, versioned machinery can
+drive any package. The target package needs **no changes**: the sweeper only runs its
+CLI as a subprocess, so every run is exactly the command you would type by hand.
 
 ```bash
-sweeper --program nsrec \
-  --grid 'data=glob(raw_data/*.dat)' \
-  --grid 'reg=logspace(3,-3,7)' \
-  --set  'physics.orc.field-map=../b0/{data.stem}_b0.nii.gz' \
-  --pack 4 --out sweeps/reg --local \
-  -- cg --trajectory traj --max-iter 30
+sweep --grid 'data=glob(raw_data/*.dat)' \
+      --grid 'reg=logspace(3,-3,7)' \
+      --set  'physics.orc.field-map=../b0/{data.stem}_b0.nii.gz' \
+      --pack 4 --out sweeps/reg --local \
+      nsrec cg --trajectory traj --max-iter 30
 ```
+
+The program (`nsrec` above) is the first positional argument; the rest is the
+command to repeat.
 
 ## Install
 
@@ -30,11 +31,14 @@ With [uv](https://docs.astral.sh/uv/):
 uv sync --all-extras
 ```
 
+This installs the `sweep` command (and the equivalent `sweeper` alias).
+
 ## Concepts
 
-| Option | Meaning |
+| Option / argument | Meaning |
 | --- | --- |
-| `--program` | Command that starts your program (`nsrec`, or `"{python} -m mypkg.cli"`). Can be set once in `MYTOOL_PROGRAM` / `SWEEPER_PROGRAM`. |
+| `PROGRAM` (first argument) | Program to run, e.g. `nsrec` or `"{python} -m mypkg.cli"`. Can also come from `--spec` or `SWEEPER_PROGRAM`. |
+| `COMMAND...` | The command to repeat, after the program. |
 | `--grid key=values` | Repeatable; keys are combined as a Cartesian product. |
 | `--zip key=values` | Repeatable; values change together and must have the same length. |
 | `--set key=template` | A per-run value computed from the others. |
@@ -44,9 +48,17 @@ uv sync --all-extras
 | `--spec FILE` | Read the sweep from YAML, TOML or JSON; CLI options override it. |
 | `--out DIR` | Where outputs, logs and the manifest go. Default `sweep_<date>`. |
 
-The base command goes after `--`. Keys are option names without their dashes
-(`physics.girf.delay`), or `data` for the positional input file. The output flag is
-added by the sweeper, so do not pass it in the base command.
+Keys are option names of the command without their dashes
+(`physics.smaps.calib-width`), or `data` for the positional input file. The output
+flag is added by the sweeper, so do not pass it in the command.
+
+Sweeper options may appear before or after the command. If the command itself has an
+option with the same name as a sweeper option, put `--` before the command so the
+rest is passed through untouched:
+
+```bash
+sweep --dry-run --grid 'reg=1,2' mytool -- run --local
+```
 
 ## Values
 
@@ -67,7 +79,7 @@ Quote expressions containing `*` or parentheses in the shell.
 
 ```bash
 --set 'physics.orc.field-map=../b0/{data.stem}_b0.nii.gz'
---set 'physics.girf.file=girf_{physics.girf.girf_affine}_{index}.mat'
+--set 'physics.smaps.source=../smaps/{data.stem}_smaps.nii'
 ```
 
 Available: every swept key (dotted keys become nested attributes, dashes become
@@ -88,27 +100,32 @@ sweeps/reg/
 
 `sweep.json` records the cwd, the exact program and settings, Python version and
 executable, platform, hostname, and the git commit/dirty state of the working
-directory. Together with `manifest.csv` this is enough to reconstruct a sweep.
-Finished runs (existing outputs) are skipped, so re-running resumes a sweep; use
-`--no-skip-done` to run everything again.
+directory. With `manifest.csv` this is enough to reconstruct a sweep. Finished runs
+(existing outputs) are skipped, so re-running resumes a sweep; use `--no-skip-done`
+to run everything again.
 
 ## SLURM
 
 Without `--local`, the sweeper submits one job array with `submitit`; `--pack k`
 puts `k` runs in each job, one task each, sharing `--gpus` GPUs.
 
+Defaults are read from environment variables prefixed by the program name in
+capitals: `NSREC_SLURM_PARTITION` for `sweep nsrec ...`, `MYTOOL_SLURM_PARTITION` for
+`sweep mytool ...`. The generic `SWEEPER_SLURM_*` names work for every program as a
+fallback.
+
 ```bash
-export SWEEPER_SLURM_PARTITION=gpu
-export SWEEPER_SLURM_ACCOUNT=my_account
-export SWEEPER_SLURM_QOS=default
-export SWEEPER_SLURM_CONSTRAINT=a100
-export SWEEPER_SLURM_SETUP="module load cuda/12.8"   # ';'-separated lines
+export NSREC_SLURM_PARTITION=gpu
+export NSREC_SLURM_ACCOUNT=my_account
+export NSREC_SLURM_QOS=default
+export NSREC_SLURM_CONSTRAINT=a100
+export NSREC_SLURM_SETUP="module load cuda/12.8"   # ';'-separated lines
 ```
 
 `--partition`, `--account`, `--qos` and `--constraint` override the environment;
-`--cpus` (per run), `--mem-gb` (per job), `--time-min` and `--max-parallel` size
-the jobs. If `sbatch` is not available, the sweeper refuses to run instead of
-silently running locally.
+`--cpus` (per run), `--mem-gb` (per job), `--time-min` and `--max-parallel` size the
+jobs. If `sbatch` is not available, the sweeper refuses to run instead of silently
+running locally.
 
 ## Spec files
 
@@ -121,7 +138,7 @@ command: cg --trajectory traj --max-iter 30
 grid:
   data: glob(raw_data/*.dat)
   reg: logspace(3,-3,7)
-  physics.girf.delay: [0, -2e-6]
+  physics.smaps.calib-width: [24, 32]
 set:
   physics.orc.field-map: ../b0/{data.stem}_b0.nii.gz
 out: sweeps/reg
@@ -133,53 +150,39 @@ resources:
 ```
 
 ```bash
-sweeper --spec study.yaml --local
-sweeper --spec study.yaml --grid 'reg=1,0.1' --dry-run    # CLI overrides the file
+sweep --spec study.yaml --local
+sweep --spec study.yaml --grid 'reg=1,0.1' --dry-run    # CLI overrides the file
+sweep nsrec --spec study.yaml                            # CLI program overrides the file
 ```
 
-## Using it for another package
+## Other packages
 
-The core is program independent. Describe your program with `Settings`, then use
-the library API or build a command with your defaults baked in.
+No package-specific code is needed: `sweep mytool command --flag` runs `mytool`
+directly. The generic defaults name outputs with `--output`, have no filename
+suffix, and treat `data` as the input key. Override them per invocation:
+
+```bash
+sweep --output-option=--out --output-ext .json --data-key input \
+      --env-prefix MYTOOL --grid 'input=glob(data/*.h5)' \
+      --grid 'reg=logspace(3,-3,5)' mytool recon --max-iter 30
+```
+
+Known programs get a small profile in `src/sweeper/profiles.py`, so plain
+`sweep nsrec ...` knows about `-o/--output`, `.nii.gz` outputs, INFO logging (`-v`)
+and `NSREC_SLURM_*` without any flags. Add a `Settings(...)` entry to `PROFILES` for
+another program that should work without flags; command-line options still override
+every field.
+
+Programmatic use is the same core:
 
 ```python
-from sweeper import Settings, SweepSpec, expand_runs, run_local
+from sweeper import SweepSpec, expand_runs, run_local, settings_for
 
-settings = Settings(
-    program=("{python}", "-m", "mypkg.cli"),  # pinned to this interpreter
-    output_option="--out",
-    output_extension=".json",
-    data_key="input",
-    env_prefix="MYPKG",  # MYPKG_SLURM_PARTITION, ...
-)
-spec = SweepSpec(
-    command=["recon"], grid={"input": ["a.h5", "b.h5"], "reg": ["1", "0.1"]}
-)
+settings = settings_for("nsrec")  # or settings_for("mytool")
+spec = SweepSpec(command=["cg"], grid={"data": ["a.dat", "b.dat"], "reg": ["1", "0.1"]})
 runs = expand_runs(spec, "sweeps/reg", settings)
 failures = run_local(runs, ".", gpus=["0"], pack=2)
 ```
-
-To expose the full CLI inside a package, build an app bound to its settings:
-
-```python
-from sweeper.cli import make_app
-from sweeper.config import Settings
-
-sweep_app = make_app(
-    Settings(
-        program="mypkg",
-        output_option="--out",
-        output_extension=".json",
-        data_key="input",
-        env_prefix="MYPKG",
-    ),
-    name="sweep",
-)
-# register `sweep_app` as a subcommand of your own cyclopts/typer application
-```
-
-`nsrec` does exactly this: its `nsrec sweep` subcommand is a thin binding of this
-package (`program=nsrec`, `output_option=--output`, `env_prefix=NSREC`).
 
 ## Development
 

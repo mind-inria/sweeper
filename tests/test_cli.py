@@ -35,8 +35,8 @@ def test_cli_dry_run_and_manifest(tmp_path, monkeypatch, capsys):
     out = tmp_path / "sw"
     assert (
         app.default_command(
+            FAKE_PROGRAM,
             *BASE,
-            program=FAKE_PROGRAM,
             grid=["data=glob(*.dat)", "reg=logspace(0,-1,2)"],
             out=out,
             dry_run=True,
@@ -47,8 +47,8 @@ def test_cli_dry_run_and_manifest(tmp_path, monkeypatch, capsys):
     assert not out.exists()  # dry run writes nothing
 
     code = app.default_command(
+        FAKE_PROGRAM,
         *BASE,
-        program=FAKE_PROGRAM,
         grid=["data=glob(*.dat)", "reg=logspace(0,-1,2)"],
         out=out,
         local=True,
@@ -66,8 +66,8 @@ def test_cli_dry_run_and_manifest(tmp_path, monkeypatch, capsys):
     # resuming skips the finished runs
     capsys.readouterr()
     app.default_command(
+        FAKE_PROGRAM,
         *BASE,
-        program=FAKE_PROGRAM,
         grid=["data=glob(*.dat)", "reg=logspace(0,-1,2)"],
         out=out,
         local=True,
@@ -79,12 +79,12 @@ def test_skip_done_can_be_disabled(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     out = tmp_path / "sw"
     out.mkdir()
-    (out / "000_reg-1.nii.gz").touch()
+    (out / "000_reg-1").touch()  # generic programs have no output suffix
     for skip in (True, False):
         capsys.readouterr()
         app.default_command(
+            "tool",
             "run",
-            program="tool",
             grid=["reg=1,2"],
             out=out,
             skip_done=skip,
@@ -92,6 +92,18 @@ def test_skip_done_can_be_disabled(tmp_path, monkeypatch, capsys):
         )
         expected = "1 already done" if skip else "0 already done"
         assert expected in capsys.readouterr().out
+
+
+def test_nsrec_profile(tmp_path, monkeypatch, capsys):
+    """`sweep nsrec ...` needs no nsrec-specific flags."""
+    monkeypatch.chdir(tmp_path)
+    app.default_command(
+        "nsrec", *BASE, grid=["reg=1,2"], out=tmp_path / "o", dry_run=True
+    )
+    printed = capsys.readouterr().out
+    assert "2 runs" in printed
+    assert printed.count(".nii.gz") == 2
+    assert "nsrec -v cg --trajectory traj --max-iter 10" in printed
 
 
 def test_spec_file_with_cli_override(tmp_path, monkeypatch, capsys):
@@ -111,10 +123,9 @@ def test_spec_file_with_cli_override(tmp_path, monkeypatch, capsys):
 
 
 def test_embedded_app_settings(tmp_path, capsys):
-    """A package can bind its own program, prefix, output and environment."""
+    """A package can bind its own prefix, output and environment."""
     embedded = make_app(
         Settings(
-            program="tool",
             prefix="-v",
             output_extension=".json",
             data_key="input",
@@ -123,6 +134,7 @@ def test_embedded_app_settings(tmp_path, capsys):
         name="sweep",
     )
     embedded.default_command(
+        "tool",
         "run",
         grid=["input=a.dat,b.dat", "reg=1,2"],
         out=tmp_path / "o",
@@ -136,40 +148,61 @@ def test_embedded_app_settings(tmp_path, capsys):
 
 
 def test_program_from_environment(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("TOOL_PROGRAM", "tool")
-    embedded = make_app(Settings(env_prefix="TOOL"))
-    embedded.default_command("run", grid=["reg=1"], out=tmp_path / "o", dry_run=True)
-    assert "tool run" in capsys.readouterr().out
+    """A spec without `program` can take it from SWEEPER_PROGRAM."""
+    monkeypatch.setenv("SWEEPER_PROGRAM", "tool")
+    spec = tmp_path / "spec.json"
+    spec.write_text('{"command": "run --max-iter 3"}')
+    app.default_command(spec=spec, grid=["reg=1"], out=tmp_path / "o", dry_run=True)
+    assert "tool run --max-iter 3" in capsys.readouterr().out
 
 
-def test_missing_program_is_explained(tmp_path, capsys):
-    embedded = make_app(Settings(), name="sweep")
-    with pytest.raises(ValueError, match="No program to run"):
-        embedded.default_command(
-            "run", grid=["reg=1"], out=tmp_path / "o", dry_run=True
-        )
+def test_missing_program_is_explained(capsys):
+    with pytest.raises(ValueError, match="Give the program to sweep"):
+        app.default_command(grid=["reg=1"], dry_run=True)
 
 
 def test_cyclopts_parsing(capsys):
-    """The console entry point parses options, including `--` for the command."""
+    """The console entry point takes the program first and parses options."""
     result = app(
         [
-            "--program",
-            "tool",
+            "nsrec",
+            "cg",
+            "--max-iter",
+            "3",
             "--grid",
             "reg=1,2",
             "--out",
             "unused",
             "--dry-run",
             "--no-skip-done",
-            "--data-key",
-            "",
-            "--",
-            "run",
-            "--max-iter",
-            "3",
         ]
     )
     assert result == 0
     printed = capsys.readouterr().out
-    assert "2 runs" in printed and "tool run --max-iter 3" in printed
+    assert "2 runs" in printed and "nsrec -v cg --max-iter 3" in printed
+
+
+def test_double_dash_protects_program_options(capsys):
+    """Options belonging to the program go after `--`, so sweep does not take them."""
+    result = app(["--dry-run", "--grid", "reg=1", "mytool", "--", "run", "--local"])
+    assert result == 0
+    assert "mytool run --local" in capsys.readouterr().out
+
+
+def test_output_option_override(capsys):
+    result = app(
+        [
+            "--output-option=--out",
+            "--output-ext",
+            ".json",
+            "--grid",
+            "reg=1",
+            "--dry-run",
+            "mytool",
+            "run",
+        ]
+    )
+    assert result == 0
+    printed = capsys.readouterr().out
+    assert "mytool run --reg=1 --out=" in printed and "--out=unused" not in printed
+    assert printed.count(".json") == 1

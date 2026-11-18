@@ -1,13 +1,14 @@
-"""``sweeper``: run any command line for every combination of values.
+"""``sweep``: run any command line for every combination of values.
 
-A sweep is the base command (after ``--``) plus the values to vary::
+A sweep is a program plus the command to run and the values to vary::
 
-    sweeper --program nsrec --grid 'data=glob(raw/*.dat)' \\
-        --grid 'reg=logspace(3,-3,7)' --pack 4 -- cg --trajectory traj
+    sweep --grid 'data=glob(raw/*.dat)' --grid 'reg=logspace(3,-3,7)' \\
+        --pack 4 nsrec cg --trajectory traj
 
-Each run is a plain process, so a run of the sweep behaves exactly like the same
-command typed by hand. Runs are packed ``--pack`` per GPU: on SLURM, as the tasks
-of one job (``--ntasks-per-node=pack`` with one GPU), each task running one command.
+The program is the first positional argument. Each run is a plain subprocess, so a
+run of the sweep behaves exactly like the same command typed by hand. Runs are
+packed ``--pack`` per GPU: on SLURM, as the tasks of one job
+(``--ntasks-per-node=pack`` with one GPU), each task running one command.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from sweeper._version import __version__
 from sweeper.config import Settings
 from sweeper.execution import gpu_ids, run_local, submit_slurm
 from sweeper.manifest import environment, load_spec, write_manifest
+from sweeper.profiles import settings_for
 from sweeper.spec import SweepSpec, expand_runs
 from sweeper.values import expand_values, parse_assignments
 
@@ -32,13 +34,13 @@ from sweeper.values import expand_values, parse_assignments
 def _resolve_settings(
     base: Settings, cfg: dict, overrides: dict[str, object]
 ) -> Settings:
-    """Settings from the base, the spec file, then the command line."""
+    """Settings from the profile, the spec file, then the command line."""
     changes: dict[str, object] = {}
-    for spec_field in fields(Settings):
-        if overrides.get(spec_field.name) is not None:
-            changes[spec_field.name] = overrides[spec_field.name]
-        elif spec_field.name in cfg:
-            changes[spec_field.name] = cfg[spec_field.name]
+    for settings_field in fields(Settings):
+        if overrides.get(settings_field.name) is not None:
+            changes[settings_field.name] = overrides[settings_field.name]
+        elif settings_field.name in cfg:
+            changes[settings_field.name] = cfg[settings_field.name]
     return base.replace(**changes) if changes else base
 
 
@@ -54,32 +56,39 @@ def _command(cfg: dict, command: tuple[str, ...]) -> list[str]:
 def make_app(
     settings: Settings | None = None,
     *,
-    name: str = "sweeper",
+    name: str = "sweep",
     help: str | None = None,
 ) -> App:
-    """Build the cyclopts application, optionally bound to one program's settings.
+    """Build the cyclopts application, optionally with non-default conventions.
 
     Parameters
     ----------
     settings
-        Default settings (program, output flag, environment prefix, ...). A
-        package embedding the sweeper passes its own, e.g. nsrec binds
-        ``program=nsrec`` and ``env_prefix=NSREC``.
+        Base settings used before the profile of the program. Pass e.g.
+        ``Settings(output_extension=".json", data_key="input")`` to make a variant
+        of ``sweep`` for another package; command-line options still override it.
     name
         Name of the command shown in ``--help``.
     help
         Short description of the command.
     """
-    base_settings = settings or Settings.from_env()
+    base_settings = settings or Settings()
     app = App(
         name=name,
         help=help
-        or "Run a command for every combination of values, locally or on SLURM.",
+        or "Run any program for every combination of values, locally or on SLURM.",
         result_action="return_value",
     )
 
     @app.default
     def sweep(
+        program: Annotated[
+            str | None,
+            Parameter(
+                name="program",
+                help='Program to run, e.g. `nsrec` or `"{python} -m mypkg.cli"`.',
+            ),
+        ] = None,
         *command: Annotated[str, Parameter(allow_leading_hyphen=True)],
         grid: Annotated[list[str] | None, Parameter(name="--grid")] = None,
         zip_: Annotated[list[str] | None, Parameter(name="--zip")] = None,
@@ -99,23 +108,29 @@ def make_app(
         qos: str | None = None,
         constraint: str | None = None,
         max_parallel: int | None = None,
-        program: Annotated[str | None, Parameter(name="--program")] = None,
         env_prefix: Annotated[str | None, Parameter(name="--env-prefix")] = None,
+        output_option: Annotated[str | None, Parameter(name="--output-option")] = None,
         output_ext: Annotated[str | None, Parameter(name="--output-ext")] = None,
         data_key: Annotated[str | None, Parameter(name="--data-key")] = None,
         name_pattern: Annotated[str | None, Parameter(name="--name-pattern")] = None,
         job_name: Annotated[str | None, Parameter(name="--job-name")] = None,
     ) -> int:
-        """Run the base command (after ``--``) for every combination of values.
+        """Run PROGRAM for every combination of values in the rest of the command.
 
         Parameters
         ----------
+        program
+            Program to run, e.g. ``nsrec`` or ``"{python} -m mypkg.cli"`` (quote it
+            if it contains spaces). Can also come from ``--spec`` or
+            ``SWEEPER_PROGRAM``.
         command
-            Base command line, after ``--``: e.g. ``-- cg data.dat --max-iter 30``.
+            The command to repeat, e.g. ``cg data.dat --max-iter 30``. Put sweeper
+            options before it, or use ``--`` before options that belong to the
+            program (e.g. ``... nsrec -- cg --local``).
         grid
             ``key=values``, repeatable: the keys are combined as a Cartesian
             product. ``key`` is an option of the command without its dashes, e.g.
-            ``physics.girf.delay``, or ``data`` for the input file.
+            ``physics.smaps.calib-width``, or ``data`` for the input file.
         zip_
             ``key=values``, repeatable: values changing together (same length),
             e.g. a data file and its field map.
@@ -147,48 +162,57 @@ def make_app(
         time_min
             Time limit of each SLURM job in minutes. Default: 120.
         partition
-            SLURM partition. Default: ``<ENV_PREFIX>_SLURM_PARTITION``.
+            SLURM partition. Default: ``<PROGRAM>_SLURM_PARTITION``.
         account
-            SLURM account. Default: ``<ENV_PREFIX>_SLURM_ACCOUNT``.
+            SLURM account. Default: ``<PROGRAM>_SLURM_ACCOUNT``.
         qos
-            SLURM QOS. Default: ``<ENV_PREFIX>_SLURM_QOS``.
+            SLURM QOS. Default: ``<PROGRAM>_SLURM_QOS``.
         constraint
-            SLURM node constraint. Default: ``<ENV_PREFIX>_SLURM_CONSTRAINT``.
+            SLURM node constraint. Default: ``<PROGRAM>_SLURM_CONSTRAINT``.
         max_parallel
             Maximum number of SLURM jobs running at once.
-        program
-            Command that starts the program, e.g. ``nsrec`` or
-            ``"{python} -m mypkg.cli"``. Default: ``<ENV_PREFIX>_PROGRAM``.
         env_prefix
-            Prefix of the SLURM environment variables. Default: ``SWEEPER``.
+            Prefix of the SLURM environment variables. Default: derived from the
+            program name (``NSREC`` for nsrec); ``SWEEPER_*`` always works too.
+        output_option
+            Flag used to pass the output path to the program. Default: the program
+            profile's (``--output``).
         output_ext
-            Suffix of each output file. Default: from the embedded settings.
+            Suffix of each output file. Default: the program profile's.
         data_key
             Key holding the input file, ordered first in run names. Pass an empty
-            string to disable. Default: from the embedded settings.
+            string to disable. Default: the program profile's.
         name_pattern
             Template of the output stem, with ``{index}`` and ``{label}``.
         job_name
-            SLURM job name. Default: from the embedded settings.
+            SLURM job name. Default: the program profile's.
         """
         cwd = Path.cwd()
-        cfg = load_spec(spec) if spec else {}
+        cfg = dict(load_spec(spec)) if spec else {}
+        cfg_program = cfg.pop("program", None)
+        chosen = (
+            program
+            or cfg_program
+            or base_settings.program
+            or os.environ.get("SWEEPER_PROGRAM")
+        )
+        if not chosen:
+            raise ValueError(
+                "Give the program to sweep as the first argument, e.g. "
+                "`sweep nsrec cg data.dat`, or set SWEEPER_PROGRAM."
+            )
         settings = _resolve_settings(
-            base_settings,
+            settings_for(chosen, base_settings),
             cfg,
             {
-                "program": program,
                 "env_prefix": env_prefix,
+                "output_option": output_option,
                 "output_extension": output_ext,
                 "data_key": data_key,
                 "name_pattern": name_pattern,
                 "job_name": job_name,
             },
         )
-        if not settings.program:
-            fallback = settings.env("PROGRAM") or os.environ.get("SWEEPER_PROGRAM")
-            if fallback:
-                settings = settings.replace(program=fallback)
 
         sweep_spec = SweepSpec(
             command=_command(cfg, command),

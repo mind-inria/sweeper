@@ -62,8 +62,8 @@ class Settings:
     output_aliases
         Extra spellings of the output flag, rejected in the base command.
     output_extension
-        Suffix of each run's output file (``.nii.gz`` for nsrec, ``.json`` or ``""``
-        for other tools).
+        Suffix of each run's output file, e.g. ``.nii.gz`` for nsrec or ``.json``
+        for another tool. The generic default is no suffix.
     data_key
         Swept key that holds the input file. It is ordered first in run names and
         cannot also be given positionally in the base command. Empty/``None``
@@ -78,7 +78,8 @@ class Settings:
         to their stem in run names, as ``.nii.gz``/``.dat`` are for nsrec.
     env_prefix
         Prefix of the environment variables used for SLURM defaults, e.g.
-        ``SWEEPER`` reads ``SWEEPER_SLURM_PARTITION``.
+        ``NSREC`` reads ``NSREC_SLURM_PARTITION``. When empty it is derived from the
+        program name, with ``SWEEPER_*`` as a fallback for every program.
     job_name
         Default SLURM job name.
     """
@@ -87,12 +88,12 @@ class Settings:
     prefix: tuple[str, ...] = ()
     output_option: str = "--output"
     output_aliases: tuple[str, ...] = ("-o", "--output")
-    output_extension: str = ".nii.gz"
+    output_extension: str = ""
     data_key: str | None = "data"
     name_pattern: str = "{index:03d}_{label}"
     name_max_length: int = 120
     path_extensions: tuple[str, ...] = DEFAULT_PATH_EXTENSIONS
-    env_prefix: str = "SWEEPER"
+    env_prefix: str = ""
     job_name: str = "sweep"
 
     def __post_init__(self) -> None:
@@ -115,8 +116,12 @@ class Settings:
         return cls(program=program) if program else cls()
 
     def env(self, name: str, default: str | None = None) -> str | None:
-        """Read ``<ENV_PREFIX>_<name>``, e.g. ``SWEEPER_SLURM_PARTITION``."""
-        return os.environ.get(f"{self.env_prefix}_{name}", default)
+        """Read ``<ENV_PREFIX>_<name>``, falling back to ``SWEEPER_<name>``."""
+        if self.env_prefix:
+            value = os.environ.get(f"{self.env_prefix}_{name}")
+            if value is not None:
+                return value
+        return os.environ.get(f"SWEEPER_{name}", default)
 
     def replace(self, **changes: object) -> Settings:
         """A copy with changed fields (accepts strings for token fields)."""
@@ -127,8 +132,8 @@ def build_command(settings: Settings, argv: list[str]) -> list[str]:
     """The full command line executing ``argv`` with ``settings.program``."""
     if not settings.program:
         raise ValueError(
-            "No program to run: pass `--program <command>` (e.g. `--program nsrec`) "
-            f"or set {settings.env_prefix}_PROGRAM / SWEEPER_PROGRAM."
+            "No program to run: give it as the first argument "
+            "(e.g. `sweep nsrec ...`) or set SWEEPER_PROGRAM."
         )
     program = [token.replace("{python}", sys.executable) for token in settings.program]
     return [*program, *settings.prefix, *argv]

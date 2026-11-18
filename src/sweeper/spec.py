@@ -103,7 +103,8 @@ class SweepSpec:
 def _check_base(command: list[str], keys: list[str], settings: Settings) -> None:
     if not command:
         raise ValueError(
-            "Give the base command after `--`, e.g. `-- cg data.dat --max-iter 30`."
+            "Give the command to sweep after the program, e.g. "
+            "`sweep nsrec cg data.dat --max-iter 30`."
         )
     flags = {tok.split("=", 1)[0] for tok in command if tok.startswith("-")}
     output_flags = {settings.output_option, *settings.output_aliases}
@@ -113,15 +114,15 @@ def _check_base(command: list[str], keys: list[str], settings: Settings) -> None
     clash = [key for key in keys if f"--{key}" in flags]
     if clash:
         raise ValueError(f"Swept keys also set in the base command: {clash}.")
-    if (
-        settings.data_key in keys
-        and len(command) > 1
-        and not command[1].startswith("-")
-    ):
-        raise ValueError(
-            f"`{settings.data_key}` is swept: remove the positional input file from "
-            "the base command."
-        )
+    if settings.data_key in keys:
+        tokens = list(command)
+        while tokens and tokens[0].startswith("-"):
+            tokens.pop(0)
+        if len(tokens) > 1 and not tokens[1].startswith("-"):
+            raise ValueError(
+                f"`{settings.data_key}` is swept: remove the positional input file "
+                "from the base command."
+            )
 
 
 def _all(spec: SweepSpec, key: str) -> list[str]:

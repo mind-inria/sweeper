@@ -7,7 +7,7 @@ import pytest
 from sweeper import Settings, SweepSpec, expand_runs
 
 BASE = ["cg", "--trajectory", "traj", "--max-iter", "10"]
-SETTINGS = Settings(program="nsrec", prefix="-v")
+SETTINGS = Settings(program="nsrec", prefix="-v", output_extension=".nii.gz")
 
 
 def test_grid_zip_set(tmp_path):
@@ -80,6 +80,19 @@ def test_data_key_can_be_disabled(tmp_path):
     assert runs[0].name.startswith("000_data-a")
 
 
+def test_data_positional_detected_after_leading_flags(tmp_path):
+    spec = SweepSpec(command=["-v", "cg", "x.dat"], grid={"data": ["y.dat"]})
+    with pytest.raises(ValueError, match="positional"):
+        expand_runs(spec, tmp_path, SETTINGS)
+
+
+def test_option_values_are_not_mistaken_for_data(tmp_path):
+    spec = SweepSpec(
+        command=["cg", "--trajectory", "traj.npy"], grid={"data": ["y.dat"]}
+    )
+    assert len(expand_runs(spec, tmp_path, SETTINGS)) == 1
+
+
 def test_name_pattern_requires_index(tmp_path):
     settings = Settings(program="tool", name_pattern="{label}")
     spec = SweepSpec(command=["run"], grid={"reg": ["1 2", "1-2"]})
@@ -90,7 +103,7 @@ def test_name_pattern_requires_index(tmp_path):
 @pytest.mark.parametrize(
     ("spec", "message"),
     [
-        (SweepSpec(command=[]), "base command"),
+        (SweepSpec(command=[]), "command to sweep"),
         (SweepSpec(command=[*BASE, "-o", "x"]), "Do not pass"),
         (SweepSpec(command=[*BASE, "--reg", "1"], grid={"reg": ["2"]}), "also set"),
         (SweepSpec(command=["cg", "x.dat"], grid={"data": ["y.dat"]}), "positional"),

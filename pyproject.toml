@@ -24,6 +24,7 @@ all = [
 ]
 
 [project.scripts]
+sweep = "sweeper.cli:main"
 sweeper = "sweeper.cli:main"
 
 [build-system]
