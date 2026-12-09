@@ -23,3 +23,9 @@ slurm/
 # Editors
 .vscode/
 .idea/
+
+# Documentation
+docs/_build/
+docs/generated/
+coverage.xml
+junit.xml

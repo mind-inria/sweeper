@@ -1,0 +1,53 @@
+name: Style
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linter-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Black Check
+        shell: bash
+        run: uvx black . --diff --color --check
+
+      - name: ruff Check
+        shell: bash
+        run: uvx ruff check src tests
+
+  type-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          uv venv
+          uv pip install -e ".[all]"
+
+      - name: ty Check
+        shell: bash
+        run: uvx ty check --output-format github

@@ -1,8 +1,8 @@
-"""``sweep``: run any command line for every combination of values.
+r"""``sweep``: run any command line for every combination of values.
 
 A sweep is a program plus the command to run and the values to vary::
 
-    sweep --grid 'data=glob(raw/*.dat)' --grid 'reg=logspace(3,-3,7)' \\
+    sweep --grid 'data=glob(raw/*.dat)' --grid 'reg=logspace(3,-3,7)' \
         --pack 4 nsrec cg --trajectory traj
 
 The program is the first positional argument. Each run is a plain subprocess, so a
@@ -30,11 +30,13 @@ from sweeper.profiles import settings_for
 from sweeper.spec import SweepSpec, expand_runs
 from sweeper.values import expand_values, parse_assignments
 
+__all__ = ["app", "main", "make_app"]
+
 
 def _resolve_settings(
     base: Settings, cfg: dict, overrides: dict[str, object]
 ) -> Settings:
-    """Settings from the profile, the spec file, then the command line."""
+    """Combine the profile, the spec file, then the command line."""
     changes: dict[str, object] = {}
     for settings_field in fields(Settings):
         if overrides.get(settings_field.name) is not None:
@@ -64,13 +66,23 @@ def make_app(
     Parameters
     ----------
     settings
-        Base settings used before the profile of the program. Pass e.g.
+        Base settings of the application. Their fields which differ from the
+        :class:`~sweeper.config.Settings` defaults take precedence over the
+        profile of the program (see :func:`~sweeper.profiles.settings_for`), and
+        their ``program`` is used when none is given. Pass e.g.
         ``Settings(output_extension=".json", data_key="input")`` to make a variant
-        of ``sweep`` for another package; command-line options still override it.
+        of ``sweep`` for another package; spec files and command-line options
+        still override it.
     name
         Name of the command shown in ``--help``.
     help
         Short description of the command.
+
+    Returns
+    -------
+    cyclopts.App
+        The application. Call it with a list of arguments, or call its
+        ``default_command`` from Python with keyword arguments.
     """
     base_settings = settings or Settings()
     app = App(

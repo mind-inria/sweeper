@@ -1,27 +1,28 @@
 [project]
 name = "sweeper"
-version = "0.1.0"
 description = "Reproducible parameter sweeps for any command-line program, locally or on SLURM"
-readme = "README.md"
-authors = [
-    { name = "Chaithya G R", email = "chaithyagr@gitlab.com" }
-]
-requires-python = ">=3.10"
+authors = [{ name = "Chaithya G R", email = "chaithyagr@gitlab.com" }]
+
+readme = "README.rst"
 dependencies = [
     "cyclopts>=4.19.0",
 ]
+# TOML spec files are read with tomllib, in the standard library from 3.11.
+requires-python = ">=3.11"
+
+dynamic = ["version"]
 
 [project.optional-dependencies]
-slurm = [
-    "submitit>=1.5",
-]
-yaml = [
-    "pyyaml>=6.0",
-]
-all = [
-    "submitit>=1.5",
-    "pyyaml>=6.0",
-]
+
+slurm = ["submitit>=1.5"]
+yaml = ["pyyaml>=6.0"]
+all = ["submitit>=1.5", "pyyaml>=6.0"]
+test = ["pytest>=8,<9", "pytest-cov", "pytest-xdist", "pytest-sugar", "submitit>=1.5", "pyyaml>=6.0"]
+dev = ["black", "ruff", "ty"]
+doc = ["sphinx", "pydata-sphinx-theme", "sphinx-copybutton", "sphinx-design", "cyclopts>=5", "submitit>=1.5", "pyyaml>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/mind-inria/sweeper"
 
 [project.scripts]
 sweep = "sweeper.cli:main"
@@ -31,28 +32,53 @@ sweeper = "sweeper.cli:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/sweeper/_version.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sweeper"]
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
+    "pytest>=8,<9",
+    "pytest-cov",
+    "black",
     "ruff>=0.15.17",
+    "ty",
     "submitit>=1.5",
     "pyyaml>=6.0",
 ]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+[tool.coverage.run]
+omit = ["*tests*", "*_version.py*", "*__main__.py*"]
+relative_files = true
+source = ["src"]
 
+[tool.coverage.report]
+precision = 2
+exclude_lines = ["pragma: no cover", "raise NotImplementedError", "if __name__ == .__main__.:"]
+
+# Formatting using black.
+[tool.black]
+
+# Linting using ruff.
 [tool.ruff]
-line-length = 88
+src = ["src", "tests"]
+extend-exclude = ["*_version.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "B", "Q", "UP", "D", "I", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
-[tool.ruff.format]
-docstring-code-format = true
+[tool.pytest.ini_options]
+minversion = "6.0"
+testpaths = ["tests", "src"]
+addopts = "--doctest-modules"
+
+[tool.ty.src]
+include = ["src"]

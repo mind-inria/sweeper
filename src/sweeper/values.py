@@ -1,4 +1,4 @@
-"""Value expressions used by ``--grid``, ``--zip`` and spec files.
+r"""Value expressions used by ``--grid``, ``--zip`` and spec files.
 
 A value expression is a comma separated list of literals and generators::
 
@@ -9,7 +9,7 @@ A value expression is a comma separated list of literals and generators::
     glob(raw/*.dat)
     0,logspace(-6, -2, 5)   # mixes are allowed
 
-Escape a literal comma as ``\\,``.
+Escape a literal comma as ``\,``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import math
 import re
 from pathlib import Path
 from typing import Any
+
+__all__ = ["expand_values", "parse_assignments"]
 
 _FUNC = re.compile(r"^(range|linspace|logspace|glob)\((.*)\)$", re.DOTALL)
 
@@ -88,7 +90,36 @@ def _linspace(start: float, stop: float, num: int) -> list[float]:
 
 
 def expand_values(expr: Any, cwd: Path | None = None) -> list[str]:
-    """Expand a value expression (or a list of them) into a list of strings."""
+    """Expand a value expression (or a list of them) into a list of strings.
+
+    Parameters
+    ----------
+    expr
+        A value expression such as ``"0,logspace(-3,3,7)"``, a list of them, or
+        a number (as read from a spec file).
+    cwd
+        Directory against which relative ``glob(...)`` patterns are resolved.
+        Default: the current directory.
+
+    Returns
+    -------
+    list of str
+        The values, formatted as they are passed on the command line (floats
+        with up to 10 significant digits, paths made absolute).
+
+    Raises
+    ------
+    ValueError
+        If a generator has the wrong number of arguments, a zero step, or a
+        glob pattern matches no file.
+
+    Examples
+    --------
+    >>> expand_values("0,logspace(-2,-1,2)")
+    ['0', '0.01', '0.1']
+    >>> expand_values("range(0,10,4)")
+    ['0', '4', '8']
+    """
     if isinstance(expr, (list, tuple)):
         return [value for item in expr for value in expand_values(item, cwd)]
     if not isinstance(expr, str):
@@ -141,7 +172,31 @@ def expand_values(expr: Any, cwd: Path | None = None) -> list[str]:
 def parse_assignments(
     items: list[str] | None, cwd: Path | None = None
 ) -> dict[str, list[str]]:
-    """Parse repeated ``key=values`` command-line options into expanded values."""
+    """Parse repeated ``key=values`` command-line options into expanded values.
+
+    Parameters
+    ----------
+    items
+        Options such as ``["reg=logspace(3,-3,7)", "data=glob(*.dat)"]``. Leading
+        dashes of the keys are removed.
+    cwd
+        Directory against which relative ``glob(...)`` patterns are resolved.
+
+    Returns
+    -------
+    dict of str to list of str
+        Expanded values by key, in the order of ``items``.
+
+    Raises
+    ------
+    ValueError
+        If an item has no ``=`` or an empty key.
+
+    Examples
+    --------
+    >>> parse_assignments(["reg=1,2", "--Nc=range(2)"])
+    {'reg': ['1', '2'], 'Nc': ['0', '1']}
+    """
     out: dict[str, list[str]] = {}
     for item in items or []:
         key, sep, expr = item.partition("=")

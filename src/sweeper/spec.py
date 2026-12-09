@@ -13,6 +13,8 @@ from typing import Any
 
 from sweeper.config import Settings, build_command
 
+__all__ = ["Run", "SweepSpec", "expand_runs"]
+
 
 class _Val(str):
     """A value usable in ``--set`` templates, with path helpers: ``{data.stem}``."""
@@ -61,7 +63,7 @@ def _context(params: dict[str, str], index: int) -> dict[str, Any]:
 
 
 def _short(key: str, value: str, settings: Settings) -> str:
-    """A short, filesystem-safe label for one swept key and value."""
+    """Return a short, filesystem-safe label for one swept key and value."""
     label = key.split(".")[-1]
     looks_like_path = (
         os.sep in value or "/" in value or value.endswith(settings.path_extensions)
@@ -78,7 +80,27 @@ def _short(key: str, value: str, settings: Settings) -> str:
 
 @dataclass
 class Run:
-    """One command line of a sweep, with the paths of its output and log."""
+    """One command line of a sweep, with the paths of its output and log.
+
+    Parameters
+    ----------
+    index
+        Position of the run in the sweep.
+    name
+        Unique name of the run, the stem of its output and log.
+    params
+        Value of every swept and computed key for this run.
+    argv
+        Arguments of the run after the program and its prefix: the base
+        command, one ``--key=value`` per parameter and the output option.
+    output
+        Path of the output given to the program.
+    log
+        Path of the file receiving the standard output and error of the run.
+    cmd
+        Executed command: ``settings.program`` plus ``settings.prefix`` plus
+        ``argv``.
+    """
 
     index: int
     name: str
@@ -87,12 +109,24 @@ class Run:
     output: str
     log: str
     cmd: list[str] = field(default_factory=list)
-    """Executed command: ``settings.program`` plus ``argv``."""
 
 
 @dataclass
 class SweepSpec:
-    """The program-independent definition of a sweep."""
+    """The program-independent definition of a sweep.
+
+    Parameters
+    ----------
+    command
+        Base command repeated by every run, without the program.
+    grid
+        Values of the keys combined as a Cartesian product.
+    zip
+        Values of the keys changing together; all lists have the same length.
+    set
+        ``str.format`` templates of keys computed for each run from the others,
+        e.g. ``{"field-map": "../b0/{data.stem}_b0.nii.gz"}``.
+    """
 
     command: list[str] = field(default_factory=list)
     grid: dict[str, list[str]] = field(default_factory=dict)
@@ -132,7 +166,42 @@ def _all(spec: SweepSpec, key: str) -> list[str]:
 def expand_runs(
     spec: SweepSpec, out: Path | str, settings: Settings | None = None
 ) -> list[Run]:
-    """All the runs of a sweep: product of the grid axes and of the zipped group."""
+    """List all the runs of a sweep: the product of the grid and zipped values.
+
+    Parameters
+    ----------
+    spec
+        The sweep to expand. Values must already be expanded, see
+        :func:`~sweeper.values.expand_values`.
+    out
+        Output directory of the sweep; outputs and logs are placed inside it.
+    settings
+        How to invoke the program. Default: :meth:`Settings.from_env
+        <sweeper.config.Settings.from_env>`.
+
+    Returns
+    -------
+    list of Run
+        One run per combination, the grid keys varying slowest in the order
+        they are given and the zipped group last.
+
+    Raises
+    ------
+    ValueError
+        If the base command is empty or already sets the output or a swept
+        key, if zipped lists differ in length, if a template or the name
+        pattern uses an unknown field, or if run names are not unique.
+
+    Examples
+    --------
+    >>> from sweeper import Settings, SweepSpec
+    >>> spec = SweepSpec(command=["run"], grid={"reg": ["1", "0.1"]})
+    >>> runs = expand_runs(spec, "out", Settings(program="tool"))
+    >>> [run.name for run in runs]
+    ['000_reg-1', '001_reg-0.1']
+    >>> runs[0].cmd
+    ['tool', 'run', '--reg=1', '--output=out/000_reg-1']
+    """
     settings = settings or Settings.from_env()
     out = Path(out)
     lengths = {len(values) for values in spec.zip.values()}

@@ -14,6 +14,8 @@ from typing import Any
 
 from sweeper.spec import Run
 
+__all__ = ["gpu_ids", "run_chunk", "run_local", "submit_slurm"]
+
 
 def _execute(run: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -> int:
     """Run one serialised :class:`Run`, writing its output to its log file."""
@@ -33,7 +35,25 @@ def _execute(run: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -
 
 
 def run_chunk(chunk: list[dict[str, Any]], cwd: str) -> str:
-    """SLURM task entry point: task ``i`` of the job runs ``chunk[i]``."""
+    """Run one task of a SLURM job: task ``i`` of the job runs ``chunk[i]``.
+
+    Parameters
+    ----------
+    chunk
+        Serialised runs of the job, one per task.
+    cwd
+        Working directory of the runs.
+
+    Returns
+    -------
+    str
+        Output of the run, or ``"idle"`` for a task without a run.
+
+    Raises
+    ------
+    RuntimeError
+        If the run exits with a non-zero code.
+    """
     import submitit
 
     rank = submitit.JobEnvironment().global_rank
@@ -49,7 +69,19 @@ def run_chunk(chunk: list[dict[str, Any]], cwd: str) -> str:
 
 
 def gpu_ids(gpus: str | None) -> list[str]:
-    """GPU ids to use locally: the given list, the visible ones, or all of them."""
+    """List the GPU ids to use locally.
+
+    Parameters
+    ----------
+    gpus
+        Comma separated ids, e.g. ``"0,1"``. If empty, ``CUDA_VISIBLE_DEVICES``
+        is used, then the GPUs listed by ``nvidia-smi``, then ``["0"]``.
+
+    Returns
+    -------
+    list of str
+        The GPU ids.
+    """
     if gpus:
         return [gpu.strip() for gpu in gpus.split(",") if gpu.strip()]
     if os.environ.get("CUDA_VISIBLE_DEVICES"):
@@ -65,7 +97,27 @@ def gpu_ids(gpus: str | None) -> list[str]:
 
 
 def run_local(runs: list[Run], cwd: Path, gpus: list[str], pack: int) -> int:
-    """Run on this machine, ``pack`` runs at a time on each GPU. Returns #failures."""
+    """Run on this machine, ``pack`` runs at a time on each GPU.
+
+    Each run is a subprocess with ``CUDA_VISIBLE_DEVICES`` set to its GPU and
+    its output written to its log.
+
+    Parameters
+    ----------
+    runs
+        Runs to execute.
+    cwd
+        Working directory of the runs.
+    gpus
+        GPU ids, see :func:`gpu_ids`.
+    pack
+        Number of runs sharing one GPU.
+
+    Returns
+    -------
+    int
+        Number of runs which failed.
+    """
     free = [gpu for gpu in gpus for _ in range(pack)]
     queue, active, failures, done = deque(runs), {}, 0, 0
     while queue or active:
@@ -106,7 +158,42 @@ def submit_slurm(
     cluster: str | None = None,
     job_name: str = "sweep",
 ) -> list[Any]:
-    """Submit one SLURM job array, ``pack`` runs per job sharing one GPU."""
+    """Submit one SLURM job array, ``pack`` runs per job sharing its GPUs.
+
+    Parameters
+    ----------
+    runs
+        Runs to execute.
+    cwd
+        Working directory of the runs.
+    out
+        Output directory; submitit's files go to ``out/slurm``.
+    pack
+        Number of runs per job, as the tasks of the job.
+    resources
+        ``gpus`` (per job, default 1), ``cpus`` (per task, default 8),
+        ``mem_gb`` (per job, default 64), ``time_min`` (default 120),
+        ``job_name``, and any other ``slurm_*`` parameter of submitit without
+        its prefix (``partition``, ``account``, ``qos``, ``constraint``,
+        ``array_parallelism``, ``setup``...). Empty values are ignored.
+    cluster
+        submitit cluster; ``"local"`` or ``"debug"`` run the jobs here, for
+        tests. Default: SLURM.
+    job_name
+        Name of the jobs, unless ``resources`` has a ``job_name``.
+
+    Returns
+    -------
+    list of submitit.Job
+        One job per chunk of ``pack`` runs.
+
+    Raises
+    ------
+    ImportError
+        If submitit is not installed.
+    RuntimeError
+        If SLURM is requested but ``sbatch`` is not available.
+    """
     try:
         import submitit
     except ImportError as err:

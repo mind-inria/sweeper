@@ -1,0 +1,9 @@
+/* Long command lines in code blocks scroll instead of wrapping. */
+div.highlight pre {
+  white-space: pre;
+}
+
+/* Tables of options: keep the option column on one line. */
+table.docutils td:first-child code {
+  white-space: nowrap;
+}

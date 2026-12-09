@@ -9,7 +9,7 @@ Examples
 >>> from sweeper import SweepSpec, expand_runs, settings_for
 >>> settings = settings_for("nsrec")
 >>> spec = SweepSpec(command=["cg"], grid={"reg": ["1", "0.1"]})
->>> [run.name for run in expand_runs(spec, "out", settings)]  # doctest: +SKIP
+>>> [run.name for run in expand_runs(spec, "out", settings)]
 ['000_reg-1', '001_reg-0.1']
 """
 
