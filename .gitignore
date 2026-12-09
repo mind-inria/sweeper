@@ -29,3 +29,7 @@ docs/_build/
 docs/generated/
 coverage.xml
 junit.xml
+
+# The global *temp* pattern of some setups would drop these.
+!_templates/
+!templates.rst
