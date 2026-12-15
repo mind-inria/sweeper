@@ -172,10 +172,12 @@ def submit_slurm(
         Number of runs per job, as the tasks of the job.
     resources
         ``gpus`` (per job, default 1), ``cpus`` (per task, default 8),
-        ``mem_gb`` (per job, default 64), ``time_min`` (default 120),
+        ``mem_gb`` (per job, default 64; 0 leaves it to the
+        cluster), ``time_min`` (default 120),
         ``job_name``, and any other ``slurm_*`` parameter of submitit without
         its prefix (``partition``, ``account``, ``qos``, ``constraint``,
-        ``array_parallelism``, ``setup``...). Empty values are ignored.
+        ``array_parallelism``, ``setup``, ``additional_parameters`` for any other
+        ``#SBATCH`` line...). Empty values are ignored.
     cluster
         submitit cluster; ``"local"`` or ``"debug"`` run the jobs here, for
         tests. Default: SLURM.
@@ -209,14 +211,15 @@ def submit_slurm(
     executor = submitit.AutoExecutor(
         folder=out / "slurm" / "%j", cluster=cluster or "slurm"
     )
+    mem_gb = params.pop("mem_gb", 64)
     executor.update_parameters(
         name=params.pop("job_name", job_name),
         nodes=1,
         tasks_per_node=pack,
         gpus_per_node=params.pop("gpus", 1),
         cpus_per_task=params.pop("cpus", 8),
-        mem_gb=params.pop("mem_gb", 64),
         timeout_min=params.pop("time_min", 120),
+        **({"mem_gb": mem_gb} if mem_gb else {}),
     )
     if executor.cluster == "slurm":
         slurm = {

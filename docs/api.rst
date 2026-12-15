@@ -14,5 +14,6 @@ sweep from Python. The modules below group the same objects by role.
    sweeper.values
    sweeper.spec
    sweeper.execution
+   sweeper.remote
    sweeper.manifest
    sweeper.cli

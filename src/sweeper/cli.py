@@ -13,8 +13,11 @@ packed ``--pack`` per GPU: on SLURM, as the tasks of one job
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import shlex
+import shutil
 import time
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -27,6 +30,7 @@ from sweeper.config import Settings
 from sweeper.execution import gpu_ids, run_local, submit_slurm
 from sweeper.manifest import environment, load_spec, write_manifest
 from sweeper.profiles import settings_for
+from sweeper.remote import load_cluster, merge_resources, status, submit_remote
 from sweeper.spec import SweepSpec, expand_runs
 from sweeper.values import expand_values, parse_assignments
 
@@ -120,12 +124,16 @@ def make_app(
         qos: str | None = None,
         constraint: str | None = None,
         max_parallel: int | None = None,
+        setup: Annotated[list[str] | None, Parameter(name="--setup")] = None,
+        slurm: Annotated[list[str] | None, Parameter(name="--slurm")] = None,
         env_prefix: Annotated[str | None, Parameter(name="--env-prefix")] = None,
         output_option: Annotated[str | None, Parameter(name="--output-option")] = None,
         output_ext: Annotated[str | None, Parameter(name="--output-ext")] = None,
         data_key: Annotated[str | None, Parameter(name="--data-key")] = None,
         name_pattern: Annotated[str | None, Parameter(name="--name-pattern")] = None,
         job_name: Annotated[str | None, Parameter(name="--job-name")] = None,
+        cluster: Annotated[str | None, Parameter(name="--cluster")] = None,
+        config: Annotated[Path | None, Parameter(name="--config")] = None,
     ) -> int:
         """Run PROGRAM for every combination of values in the rest of the command.
 
@@ -170,7 +178,8 @@ def make_app(
         cpus
             CPUs per run (SLURM task). Default: 8.
         mem_gb
-            Memory per SLURM job, for all its packed runs. Default: 64.
+            Memory per SLURM job, for all its packed runs. Default: 64. 0 asks
+            for none, for clusters which tie memory to CPUs (Jean Zay).
         time_min
             Time limit of each SLURM job in minutes. Default: 120.
         partition
@@ -183,6 +192,14 @@ def make_app(
             SLURM node constraint. Default: ``<PROGRAM>_SLURM_CONSTRAINT``.
         max_parallel
             Maximum number of SLURM jobs running at once.
+        setup
+            Shell line run in each SLURM job before its runs, repeatable, e.g.
+            ``"module load cuda"`` or ``"source venv/bin/activate"``. Replaces
+            ``resources.setup`` of the spec and ``<PROGRAM>_SLURM_SETUP``.
+        slurm
+            ``key=value``, repeatable: any other ``#SBATCH --key=value`` line,
+            e.g. ``wckey=mywckey`` or ``hint=nomultithread``; a key without
+            ``=value`` is a flag. Added to ``resources.slurm`` of the spec.
         env_prefix
             Prefix of the SLURM environment variables. Default: derived from the
             program name (``NSREC`` for nsrec); ``SWEEPER_*`` always works too.
@@ -198,10 +215,19 @@ def make_app(
             Template of the output stem, with ``{index}`` and ``{label}``.
         job_name
             SLURM job name. Default: the program profile's.
+        cluster
+            Cluster of the user file to submit to over SSH (see
+            :mod:`sweeper.remote`); ``none`` stays here. Default: the spec's
+            ``cluster``, ``$SWEEPER_CLUSTER``, or the user file's ``default``,
+            unless ``--local`` is given or ``sbatch`` is available here.
+        config
+            User file describing the clusters. Default: ``$SWEEPER_CONFIG``,
+            else ``~/.config/sweeper/config.yaml``.
         """
         cwd = Path.cwd()
         cfg = dict(load_spec(spec)) if spec else {}
         cfg_program = cfg.pop("program", None)
+        cfg_cluster = cfg.pop("cluster", None)
         chosen = (
             program
             or cfg_program
@@ -213,6 +239,73 @@ def make_app(
                 "Give the program to sweep as the first argument, e.g. "
                 "`sweep nsrec cg data.dat`, or set SWEEPER_PROGRAM."
             )
+        remote = None
+        if (
+            not local
+            and not cfg.get("local")
+            and cluster not in ("none", "local")
+            and (cluster or cfg_cluster or not shutil.which("sbatch"))
+        ):
+            remote = load_cluster(cluster, config, cfg_cluster)
+        if remote is not None:
+            merged = dict(cfg)
+            merged["program"] = chosen
+            merged["command"] = _command(cfg, command)
+            for key, items in (("grid", grid), ("zip", zip_), ("set", set_)):
+                merged[key] = dict(cfg.get(key) or {}) | {
+                    name.strip(): value
+                    for name, _, value in (item.partition("=") for item in items or [])
+                }
+            for key, value in {
+                "env_prefix": env_prefix,
+                "output_option": output_option,
+                "output_extension": output_ext,
+                "data_key": data_key,
+                "name_pattern": name_pattern,
+                "job_name": job_name,
+                "pack": pack,
+                "skip_done": skip_done,
+            }.items():
+                if value is not None:
+                    merged[key] = value
+            res = merge_resources(remote.resources, cfg.get("resources") or {})
+            res |= {
+                key: value
+                for key, value in {
+                    "cpus": cpus,
+                    "mem_gb": mem_gb,
+                    "time_min": time_min,
+                    "gpus": gpus,
+                    "partition": partition,
+                    "account": account,
+                    "qos": qos,
+                    "constraint": constraint,
+                    "array_parallelism": max_parallel,
+                    "setup": setup,
+                }.items()
+                if value is not None
+            }
+            for item in slurm or []:
+                key, sep, value = item.partition("=")
+                res.setdefault("slurm", {})[key.strip().lstrip("-")] = (
+                    value if sep else True
+                )
+            merged["resources"] = res
+            raw_out = str(out or cfg.get("out") or "")
+            if raw_out and not raw_out.startswith(("$", "~")):
+                local_out = os.path.abspath(cwd / os.path.expanduser(raw_out))
+                mapped = remote.to_remote(local_out)
+                raw_out = mapped if mapped != local_out else raw_out
+            merged["out"] = raw_out or f"sweep_{time.strftime('%Y%m%d_%H%M%S')}"
+            merged = json.loads(remote.to_remote(json.dumps(merged)))
+            code = submit_remote(remote, cwd, merged, ["--dry-run"] if dry_run else [])
+            if code == 0 and not dry_run:
+                print(
+                    "Follow it with: sweep status "
+                    f"{shlex.quote(merged['out'])} --cluster {remote.name}"
+                )
+            return code
+
         settings = _resolve_settings(
             settings_for(chosen, base_settings),
             cfg,
@@ -244,7 +337,17 @@ def make_app(
                 for key, _, value in (item.partition("=") for item in set_ or [])
             },
         )
-        out = Path(out or cfg.get("out") or f"sweep_{time.strftime('%Y%m%d_%H%M%S')}")
+        out = Path(
+            os.path.expandvars(
+                os.path.expanduser(
+                    str(
+                        out
+                        or cfg.get("out")
+                        or f"sweep_{time.strftime('%Y%m%d_%H%M%S')}"
+                    )
+                )
+            )
+        )
         out = (out if out.is_absolute() else cwd / out).resolve()
         pack = int(pack if pack is not None else cfg.get("pack", 1))
         local = bool(local or cfg.get("local", False) or cfg.get("backend") == "local")
@@ -296,7 +399,11 @@ def make_app(
             print(f"Finished: {len(todo) - failures} ok, {failures} failed.")
             return int(failures > 0)
 
-        setup = settings.env("SLURM_SETUP")
+        env_setup = settings.env("SLURM_SETUP")
+        extra = dict(res.pop("slurm", None) or {})
+        for item in slurm or []:
+            key, sep, value = item.partition("=")
+            extra[key.strip().lstrip("-")] = value if sep else True
         res |= {
             "gpus": int(gpus) if gpus else res.get("gpus", 1),
             "partition": partition
@@ -308,8 +415,18 @@ def make_app(
             or res.get("constraint")
             or settings.env("SLURM_CONSTRAINT"),
             "array_parallelism": max_parallel or res.get("array_parallelism"),
-            "setup": res.get("setup")
-            or ([line for line in setup.split(";") if line.strip()] if setup else None),
+            "setup": setup
+            or (
+                res["setup"].splitlines()
+                if isinstance(res.get("setup"), str)
+                else res.get("setup")
+            )
+            or (
+                [line for line in env_setup.split(";") if line.strip()]
+                if env_setup
+                else None
+            ),
+            "additional_parameters": extra or None,
         }
         jobs = submit_slurm(
             todo,
@@ -319,13 +436,76 @@ def make_app(
             dict(res),
             job_name=settings.job_name,
         )
-        meta |= {"resources": res, "job_ids": [job.job_id for job in jobs]}
+        run_jobs: dict[str, str] = {}
+        with contextlib.suppress(OSError, ValueError):
+            run_jobs = json.loads((out / "sweep.json").read_text()).get("run_jobs", {})
+        for number, job in enumerate(jobs):
+            for run in todo[number * pack : (number + 1) * pack]:
+                run_jobs[run.name] = job.job_id
+        meta |= {
+            "resources": res,
+            "job_ids": [job.job_id for job in jobs],
+            "run_jobs": run_jobs,
+        }
         write_manifest(runs, out, meta)
         first = jobs[0].job_id.split("_")[0] if jobs else ""
         print(f"Submitted {len(jobs)} jobs: {first}")
         return 0
 
+    @app.command(name="status")
+    def status_command(
+        out: Path,
+        *,
+        cluster: Annotated[str | None, Parameter(name="--cluster")] = None,
+        config: Annotated[Path | None, Parameter(name="--config")] = None,
+        tail: int = 0,
+    ) -> int:
+        """Show the state of every run of a sweep, here or on a cluster.
+
+        Parameters
+        ----------
+        out
+            Output directory of the sweep: a local path, under a mount of the
+            cluster, or a cluster path such as ``$SCRATCH/runs``.
+        cluster
+            Cluster which runs it; ``none`` for this machine. Default: as for
+            ``sweep``.
+        config
+            User file describing the clusters.
+        tail
+            Lines of log shown for each run which is not done.
+        """
+        return status(str(out), _cluster_for(cluster, config), tail=tail)
+
+    @app.command(name="cancel")
+    def cancel_command(
+        out: Path,
+        *,
+        cluster: Annotated[str | None, Parameter(name="--cluster")] = None,
+        config: Annotated[Path | None, Parameter(name="--config")] = None,
+    ) -> int:
+        """Cancel the SLURM jobs of a sweep, here or on a cluster.
+
+        Parameters
+        ----------
+        out
+            Output directory of the sweep.
+        cluster
+            Cluster which runs it; ``none`` for this machine.
+        config
+            User file describing the clusters.
+        """
+        return status(str(out), _cluster_for(cluster, config), cancel=True)
+
     return app
+
+
+def _cluster_for(cluster: str | None, config: Path | None):
+    if cluster in ("none", "local"):
+        return None
+    if cluster is None and shutil.which("sbatch"):
+        return None
+    return load_cluster(cluster, config)
 
 
 app = make_app()

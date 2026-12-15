@@ -206,3 +206,67 @@ def test_output_option_override(capsys):
     printed = capsys.readouterr().out
     assert "mytool run --reg=1 --out=" in printed and "--out=unused" not in printed
     assert printed.count(".json") == 1
+
+
+def test_slurm_setup_and_extra_options(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TOOL_SLURM_SETUP", "module load ignored")
+    seen = {}
+
+    class Job:
+        job_id = "123_0"
+
+    def fake_submit(todo, cwd, out, pack, resources, job_name):
+        seen.update(resources, runs=len(todo), pack=pack, job_name=job_name)
+        return [Job()]
+
+    monkeypatch.setattr("sweeper.cli.submit_slurm", fake_submit)
+    spec = tmp_path / "study.yaml"
+    spec.write_text(
+        "resources:\n  setup: |\n    module purge\n    module load cuda\n"
+        "  slurm:\n    wckey: from-spec\n    hint: nomultithread\n"
+    )
+    code = app(
+        [
+            "--spec",
+            str(spec),
+            "--zip",
+            "Nc=20,30,40",
+            "--zip",
+            "center.seed=20000,30000,40000",
+            "--pack",
+            "3",
+            "--constraint",
+            "h100",
+            "--slurm",
+            "wckey=mine",
+            "--slurm",
+            "exclusive",
+            "tool",
+            "run",
+        ]
+    )
+    assert code == 0
+    assert seen["runs"] == 3 and seen["pack"] == 3
+    assert seen["setup"] == ["module purge", "module load cuda"]
+    assert seen["constraint"] == "h100"
+    assert seen["additional_parameters"] == {
+        "wckey": "mine",
+        "hint": "nomultithread",
+        "exclusive": True,
+    }
+    code = app(
+        [
+            "--out",
+            "other",
+            "--setup",
+            "source env/bin/activate",
+            "--grid",
+            "a=1",
+            "tool",
+            "run",
+        ]
+    )
+    assert seen["setup"] == ["source env/bin/activate"]
+    assert seen["additional_parameters"] is None
+    assert "Submitted 1 jobs: 123" in capsys.readouterr().out

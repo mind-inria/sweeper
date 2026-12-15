@@ -151,6 +151,25 @@ environment; ``--cpus`` (per run), ``--mem-gb`` (per job), ``--time-min`` and
 ``--max-parallel`` size the jobs. If ``sbatch`` is not available, the sweeper
 refuses to run instead of silently running locally.
 
+``--setup LINE`` (repeatable) gives the shell lines run in each job before its
+runs, replacing ``<PROGRAM>_SLURM_SETUP``; ``--slurm key=value`` (repeatable)
+adds any other ``#SBATCH --key=value`` line, or ``#SBATCH --key`` without a
+value. ``--mem-gb 0`` asks for no memory, for clusters such as Jean Zay which
+tie it to the CPUs:
+
+.. code-block:: sh
+
+    sweep --account abc@h100 --qos qos_gpu_h100-t3 --constraint h100 \
+          --cpus 16 --mem-gb 0 --time-min 600 --pack 3 \
+          --setup 'module load arch/h100 cuda' \
+          --setup 'source $WORK/Environments/sparkling/bin/activate' \
+          --slurm wckey=mywckey --slurm hint=nomultithread \
+          --zip 'Nc=20,30,40' --zip 'center.seed=20000,30000,40000' \
+          --out $SCRATCH/runs sparkling-run --img-size=160,160,110 ...
+
+In a spec file, the same go under ``resources`` as ``setup`` (a list, or a
+block of lines) and ``slurm`` (a mapping).
+
 Spec files
 ==========
 
@@ -179,6 +198,70 @@ The same sweep as a file, for versioning next to the code:
     sweep --spec study.yaml --local
     sweep --spec study.yaml --grid 'reg=1,0.1' --dry-run    # CLI overrides the file
     sweep nsrec --spec study.yaml                            # CLI program overrides the file
+
+Clusters over SSH
+=================
+
+To submit from your own machine, describe each cluster once in a private user
+file. It lives outside every project, in ``~/.config/sweeper/config.yaml``
+(or ``$XDG_CONFIG_HOME/sweeper/``); ``--config FILE`` or ``$SWEEPER_CONFIG``
+choose another one. SSH keys must already work without a prompt.
+
+.. code-block:: yaml
+
+    default: jz                       # used when no --cluster is given
+    clusters:
+      jz:
+        host: jz                      # ssh destination: an alias or user@host
+        ssh_config: ~/.ssh/config     # optional, ssh -F
+        ssh_options: [-o, ServerAliveInterval=15]
+        workdir: $WORK                # where `sweep` runs on the cluster
+        prelude: |                    # on the login node, before `sweep`
+          module load python
+          source $WORK/Environments/sweep/bin/activate
+        mounts:                       # local path: cluster path (e.g. sshfs)
+          /mnt/jz/work: /lustre/fswork/projects/rech/abc/user
+          /mnt/jz/scratch: /lustre/fsn1/projects/rech/abc/user
+        resources:                    # SLURM defaults, below the spec's
+          account: abc@h100
+          qos: qos_gpu_h100-t3
+          constraint: h100
+          mem_gb: 0
+          setup: |                    # in each job, before its runs
+            module load arch/h100 cuda
+            source $WORK/Environments/sweep/bin/activate
+          slurm: {wckey: mine}
+
+Then, from the local machine:
+
+.. code-block:: sh
+
+    sweep --spec study.yaml --out /mnt/jz/scratch/runs --dry-run
+    sweep --spec study.yaml --out '$SCRATCH/runs'       # a cluster path
+    sweep status /mnt/jz/scratch/runs --tail 5           # sacct + outputs + logs
+    sweep cancel /mnt/jz/scratch/runs
+
+``sweep`` opens one SSH session which runs the ``prelude``, copies the spec,
+merged with the cluster's ``resources``, to
+``~/.cache/sweeper/specs/`` and runs the same ``sweep`` there, which submits
+the jobs. Local paths under a ``mounts`` entry, anywhere in the command,
+values, templates or ``--out``, become their cluster paths; ``$VARIABLES`` are
+expanded on the cluster. ``status`` and ``cancel`` read the sweep through the
+mount when there is one, else over SSH, and query ``sacct``/``scancel``.
+
+What overrides what, lowest first: the cluster's ``resources``, the spec's
+``resources`` (``setup`` lines are appended, ``slurm`` options merged), then
+the command line. ``--cluster NAME`` picks another cluster, ``--cluster none``
+or ``--local`` stays here, and ``sbatch`` being available here (on a login
+node) stays here unless ``--cluster`` is given. A spec can also adapt the
+cluster for one project:
+
+.. code-block:: yaml
+
+    cluster:
+      name: jz
+      workdir: $WORK/Codes/project
+      resources: {time_min: 600}
 
 Other packages
 ==============
