@@ -3,7 +3,10 @@ r"""Clusters reached over SSH: a private per-user file, path mounts and tracking
 The user file describes how to reach each cluster, once, outside any project.
 It is looked for in ``--config``, then ``$SWEEPER_CONFIG``, then
 ``$XDG_CONFIG_HOME/sweeper/config.{yaml,yml,toml,json}`` (``~/.config`` by
-default)::
+default):
+
+.. code-block:: yaml
+
 
     default: jz                      # used when no --cluster is given
     clusters:
