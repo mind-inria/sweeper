@@ -216,7 +216,7 @@ def test_slurm_setup_and_extra_options(tmp_path, monkeypatch, capsys):
     class Job:
         job_id = "123_0"
 
-    def fake_submit(todo, cwd, out, pack, resources, job_name):
+    def fake_submit(todo, cwd, out, pack, resources, job_name, **kwargs):
         seen.update(resources, runs=len(todo), pack=pack, job_name=job_name)
         return [Job()]
 

@@ -50,6 +50,38 @@ def test_submitit_packing(tmp_path):
     assert all(Path(run.output).exists() for run in runs)
 
 
+# Writes its rank, world size and local rank next to the output file.
+_FAKE_DIST = (
+    "import os, sys; out = sys.argv[-1].split('=', 1)[1]; e = os.environ; "
+    "open(f\"{out}.{e['RANK']}\", 'w').write(' '.join(e[k] for k in "
+    "('RANK', 'WORLD_SIZE', 'LOCAL_RANK', 'MASTER_ADDR', 'MASTER_PORT')))"
+)
+
+
+def test_submitit_distributed(tmp_path):
+    """--distributed: one run per job, one process per GPU, torch.distributed setup."""
+    pytest.importorskip("submitit")
+    spec = SweepSpec(command=BASE, grid={"reg": ["1", "2"]})
+    fake = Settings(program=(sys.executable, "-c", _FAKE_DIST))
+    runs = expand_runs(spec, tmp_path, fake)
+    jobs = submit_slurm(
+        runs,
+        tmp_path,
+        tmp_path,
+        pack=4,
+        resources={"time_min": 5, "gpus": "2"},
+        cluster="local",
+        distributed=True,
+    )
+    assert len(jobs) == 2
+    assert [job.results() for job in jobs] == [[run.output] * 2 for run in runs]
+    for run in runs:
+        ranks = [Path(f"{run.output}.{r}").read_text().split() for r in range(2)]
+        assert [r[:3] for r in ranks] == [["0", "2", "0"], ["1", "2", "1"]]
+        assert ranks[0][3:] == ranks[1][3:]  # same rendezvous
+        assert Path(f"{run.log}.rank1").exists()
+
+
 def test_slurm_requires_sbatch(tmp_path, monkeypatch):
     """Without --local and without SLURM, fail instead of silently running here."""
     pytest.importorskip("submitit")

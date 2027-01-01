@@ -124,6 +124,8 @@ def make_app(
         qos: str | None = None,
         constraint: str | None = None,
         max_parallel: int | None = None,
+        nodes: int | None = None,
+        distributed: bool | None = None,
         setup: Annotated[list[str] | None, Parameter(name="--setup")] = None,
         slurm: Annotated[list[str] | None, Parameter(name="--slurm")] = None,
         env_prefix: Annotated[str | None, Parameter(name="--env-prefix")] = None,
@@ -192,6 +194,13 @@ def make_app(
             SLURM node constraint. Default: ``<PROGRAM>_SLURM_CONSTRAINT``.
         max_parallel
             Maximum number of SLURM jobs running at once.
+        nodes
+            Nodes per SLURM job, with ``--distributed``. Default: 1.
+        distributed
+            Each SLURM job runs one run as a ``torch.distributed`` program: one
+            process per GPU (``--gpus`` per node) on ``--nodes`` nodes, with
+            ``RANK``, ``WORLD_SIZE``, ``LOCAL_RANK``, ``MASTER_ADDR`` and
+            ``MASTER_PORT`` set. ``--pack`` is ignored.
         setup
             Shell line run in each SLURM job before its runs, repeatable, e.g.
             ``"module load cuda"`` or ``"source venv/bin/activate"``. Replaces
@@ -281,6 +290,8 @@ def make_app(
                     "qos": qos,
                     "constraint": constraint,
                     "array_parallelism": max_parallel,
+                    "nodes": nodes,
+                    "distributed": distributed,
                     "setup": setup,
                 }.items()
                 if value is not None
@@ -378,9 +389,15 @@ def make_app(
                 "cpus": cpus,
                 "mem_gb": mem_gb,
                 "time_min": time_min,
+                "nodes": nodes,
+                "distributed": distributed,
             }.items()
             if value is not None
         }
+        n_nodes = int(res.pop("nodes", 1) or 1)
+        dist_runs = bool(res.pop("distributed", False))
+        if dist_runs:
+            pack = 1
         facts = environment(__version__)
         meta = {
             "cwd": str(cwd),
@@ -435,6 +452,8 @@ def make_app(
             pack,
             dict(res),
             job_name=settings.job_name,
+            nodes=n_nodes if dist_runs else 1,
+            distributed=dist_runs,
         )
         run_jobs: dict[str, str] = {}
         with contextlib.suppress(OSError, ValueError):
