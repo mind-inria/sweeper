@@ -34,8 +34,13 @@ def _execute(run: dict[str, Any], cwd: str, env: dict[str, str] | None = None) -
     return proc.returncode
 
 
-def run_chunk(chunk: list[dict[str, Any]], cwd: str) -> str:
+def run_chunk(chunk: list[dict[str, Any]], cwd: str, distributed: bool = False) -> str:
     """Run one task of a SLURM job: task ``i`` of the job runs ``chunk[i]``.
+
+    With ``distributed``, every task runs the single run of ``chunk`` as one process
+    of a ``torch.distributed`` program (``RANK``, ``WORLD_SIZE``, ``LOCAL_RANK``,
+    ``MASTER_ADDR``, ``MASTER_PORT`` set; the program picks its GPU from
+    ``LOCAL_RANK``); the logs of the ranks other than 0 get a ``.rank<N>`` suffix.
 
     Parameters
     ----------
@@ -57,6 +62,20 @@ def run_chunk(chunk: list[dict[str, Any]], cwd: str) -> str:
     import submitit
 
     rank = submitit.JobEnvironment().global_rank
+    if distributed:
+        from submitit.helpers import TorchDistributedEnvironment
+
+        TorchDistributedEnvironment().export(overwrite=True)
+        run = dict(chunk[0])
+        if rank:
+            run["log"] = f"{run['log']}.rank{rank}"
+        code = _execute(run, cwd, env=dict(os.environ))
+        if code != 0:
+            raise RuntimeError(
+                f"{run['name']} (rank {rank}) failed with exit code "
+                f"{code}, see {run['log']}"
+            )
+        return run["output"]
     if rank >= len(chunk):
         return "idle"
     run = chunk[rank]
@@ -157,8 +176,13 @@ def submit_slurm(
     resources: dict[str, Any],
     cluster: str | None = None,
     job_name: str = "sweep",
+    nodes: int = 1,
+    distributed: bool = False,
 ) -> list[Any]:
     """Submit one SLURM job array, ``pack`` runs per job sharing its GPUs.
+
+    With ``distributed``, each job runs a single run on ``nodes`` nodes, with one task
+    per GPU (``gpus`` per node), see :func:`run_chunk`.
 
     Parameters
     ----------
@@ -212,11 +236,12 @@ def submit_slurm(
         folder=out / "slurm" / "%j", cluster=cluster or "slurm"
     )
     mem_gb = params.pop("mem_gb", 64)
+    gpus = int(params.pop("gpus", 1))  # a string from the command line of remote sweeps
     executor.update_parameters(
         name=params.pop("job_name", job_name),
-        nodes=1,
-        tasks_per_node=pack,
-        gpus_per_node=params.pop("gpus", 1),
+        nodes=nodes if distributed else 1,
+        tasks_per_node=gpus if distributed else pack,
+        gpus_per_node=gpus,
         cpus_per_task=params.pop("cpus", 8),
         timeout_min=params.pop("time_min", 120),
         **({"mem_gb": mem_gb} if mem_gb else {}),
@@ -228,8 +253,10 @@ def submit_slurm(
             if value not in (None, "", [])
         }
         executor.update_parameters(**slurm)
+    pack = 1 if distributed else pack
     chunks = [
         [asdict(run) for run in runs[index : index + pack]]
         for index in range(0, len(runs), pack)
     ]
-    return executor.map_array(run_chunk, chunks, [str(cwd)] * len(chunks))
+    n = len(chunks)
+    return executor.map_array(run_chunk, chunks, [str(cwd)] * n, [distributed] * n)
